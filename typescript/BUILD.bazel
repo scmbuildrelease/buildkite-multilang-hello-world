@@ -3,10 +3,27 @@ load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
 
 ts_config(name = "tsconfig", src = "tsconfig.json")
 
-# Compiles greeting.ts -> greeting.js with tsc (type-checked).
-ts_project(name = "hello_lib", srcs = ["greeting.ts"], tsconfig = ":tsconfig")
+# Every ts_project uses `transpiler = "tsc"` (tsc both type-checks and emits .js).
+# `declaration = True` must match tsconfig.json; rules_ts validates the two agree.
 
-ts_project(name = "main_ts", srcs = ["main.ts"], tsconfig = ":tsconfig", deps = [":hello_lib"])
+# Library: greeting.ts -> greeting.js + greeting.d.ts
+ts_project(
+    name = "hello_lib",
+    srcs = ["greeting.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = ":tsconfig",
+)
+
+ts_project(
+    name = "main_ts",
+    srcs = ["main.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = ":tsconfig",
+    deps = [":hello_lib"],
+)
+
 js_binary(
     name = "hello",
     data = [":main_ts"],
@@ -14,5 +31,17 @@ js_binary(
     visibility = ["//visibility:public"],
 )
 
-ts_project(name = "hello_test_ts", srcs = ["hello_test.ts"], tsconfig = ":tsconfig", deps = [":hello_lib"])
-js_test(name = "hello_test", data = [":hello_test_ts"], entry_point = "hello_test.js")
+ts_project(
+    name = "hello_test_ts",
+    srcs = ["hello_test.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = ":tsconfig",
+    deps = [":hello_lib"],
+)
+
+js_test(
+    name = "hello_test",
+    data = [":hello_test_ts"],
+    entry_point = "hello_test.js",
+)
