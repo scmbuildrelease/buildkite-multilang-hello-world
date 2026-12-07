@@ -316,6 +316,22 @@ Measured on an Apple M3 (8 cores, 8 GB RAM, macOS 15.7.3), Bazel 8.8.1, 2026-12-
 
 Rule of thumb: shard a test only when it is the long pole, and pick `shard_count` from measurements, not from the core count.
 
+#### Measured build performance
+
+[`deploy/measure-builds.sh`](deploy/measure-builds.sh) times cold, incremental, no-op, serial (`--jobs=1`) and remote-cache-hit builds, and profiles a cold build with `bazel analyze-profile`. Full results and analysis: [`docs/performance.md`](docs/performance.md).
+
+Medians of 3 runs on an Apple M3 (8 cores, 8 GB RAM), Bazel 8.8.1, 2026-12-07, `bazel build //...` with dependencies already downloaded:
+
+| Scenario | Median |
+|---|---|
+| Cold (after `bazel clean`), default parallelism | 7.33 s |
+| Cold, `--jobs=1` | 14.21 s |
+| Cold, served from the local remote cache | 2.15 s |
+| One C++ source edited | 0.49 s |
+| `touch` only / no change | 0.12 s / 0.09 s |
+
+Parallelism gives about 2×, not 8×: the critical path is mostly Bazel building Java toolchain helpers, not this repo's code. A comment-only edit and a real code edit cost the same wall time here (0.48 vs 0.49 s), because the extra downstream actions are tiny. At this scale, many optimisations simply don't show up.
+
 ## Troubleshooting and diagnostics
 
 ```bash
