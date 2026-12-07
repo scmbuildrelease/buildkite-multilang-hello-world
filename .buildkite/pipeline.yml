@@ -45,14 +45,8 @@ steps:
       echo "=== Run all tests ==="
       bazel test //... --test_output=errors
 
-      echo "=== Smoke-test C++ ==="
-      bazel run //cpp:hello
-
-      echo "=== Smoke-test Java ==="
-      bazel run //java:hello
-
-      echo "=== Smoke-test Python ==="
-      bazel run //python:hello
+      echo "=== Smoke-test C++, Java, Python, Rust, TypeScript, Starlark demo ==="
+      deploy/smoke-test.sh
 
       echo "=== Create release bundle ==="
       bazel build //:release_bundle

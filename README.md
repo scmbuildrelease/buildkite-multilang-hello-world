@@ -2,7 +2,7 @@
 
 A hands-on CI/CD engineering project demonstrating how to build, test, and package a multi-language codebase with **Bazel**, **GitHub Actions**, and **Buildkite**.
 
-The repository contains C++, Java, and Python examples in one Bazel workspace. It explores build graphs, automated testing, incremental builds, caching, CI pipelines, release artifacts, container packaging, and remote execution architecture.
+The repository contains C++, Java, Python, Rust, and TypeScript examples in one Bazel workspace (Bzlmod), plus a custom Starlark rule. It explores build graphs, automated testing, incremental builds, a working local remote cache, test sharding, measured build performance, CI pipelines, release artifacts, container packaging, and remote execution architecture.
 
 **Project goals**
 - Build and test multiple languages with a unified build system.
@@ -10,13 +10,17 @@ The repository contains C++, Java, and Python examples in one Bazel workspace. I
 - Produce a reproducible release bundle.
 - Explore CI/CD portability across GitHub Actions and Buildkite.
 - Document the difference between local caching and production remote build infrastructure.
+- Measure performance claims instead of assuming them, and say so when a technique shows no gain at this scale.
 
 ## Project status
 
 | Capability | Status |
 |---|---|
-| Bazel multi-language build | Implemented |
-| Automated tests | Implemented |
+| Bazel multi-language build (C++, Java, Python, Rust, TypeScript) | Implemented |
+| Automated tests | Implemented (`bazel test //...`, 8 test targets) |
+| Custom Starlark rule + provider | Implemented (`//starlark`) |
+| Test sharding | Implemented (`//sharding:sharded_test`, 4 shards) |
+| Build performance | Measured on one machine ([`docs/performance.md`](docs/performance.md)) |
 | GitHub Actions CI | Configured |
 | Release bundle target | Implemented |
 | Buildkite pipeline | Requires a non-empty pipeline configuration and Buildkite setup |
@@ -25,14 +29,18 @@ The repository contains C++, Java, and Python examples in one Bazel workspace. I
 
 > **Note:** A committed pipeline configuration is not proof that the pipeline has run successfully. Buildkite status should be reported only after a real build has completed.
 
+> **Scope:** This is a learning/lab monorepo: a few dozen targets, one developer machine. The remote cache is a single unauthenticated `bazel-remote` container on `localhost`. It shows how a remote cache works, not a shared production service. No remote execution cluster exists. Performance numbers were measured on one Apple M3 laptop (Bazel 8.8.1, 2026-12-07) and describe this repo only; several optimisations show little or no gain at this size, and the docs say so.
+
 ## Technology stack
 
 - **Build system:** Bazel / Bazelisk
-- **Languages:** C++, Java, Python
+- **Languages:** C++, Java, Python, Rust, TypeScript
+- **Rulesets (pinned in `MODULE.bazel`):** `rules_java`, `rules_jvm_external`, `rules_python`, `rules_rust`, `aspect_rules_ts`, `aspect_rules_js`, `rules_nodejs`
 - **CI/CD:** GitHub Actions, Buildkite
+- **Caching infrastructure:** `bazel-remote` (local Docker container)
 - **Packaging:** Bazel release bundle, optional Docker workflow
-- **Configuration:** Starlark, YAML, Bazel module configuration
-- **Build engineering topics:** dependency graphs, automated tests, incremental builds, caching, artifact validation
+- **Configuration:** Starlark (including a custom rule), YAML, Bazel module configuration
+- **Build engineering topics:** dependency graphs, automated tests, incremental builds, local and remote caching, test sharding, profiling, artifact validation
 
 ## Repository structure
 
@@ -46,9 +54,20 @@ The repository contains C++, Java, and Python examples in one Bazel workspace. I
 ├── cpp/                      # C++ example and tests
 ├── java/                     # Java example
 ├── python/                   # Python example
-├── deploy/                    # Container/deployment scripts
+├── rust/                     # Rust example and tests (rules_rust)
+├── typescript/               # TypeScript example and tests (aspect_rules_ts)
+├── starlark/                 # Custom Starlark rule + provider, and a demo consuming it
+├── sharding/                 # Sharded test (shard_count = 4)
+├── deploy/
+│   ├── Dockerfile, deploy.sh # Container packaging
+│   ├── docker-compose.yml    # Local bazel-remote cache
+│   ├── demo-remote-cache.sh  # Remote cache demo (cold build -> cache hits)
+│   ├── measure-builds.sh     # Build performance measurements
+│   └── smoke-test.sh         # Runs every example and checks its output (used by CI)
 ├── docs/
-│   └── remote-execution.md   # Remote execution architecture
+│   ├── remote-execution.md   # Remote cache vs execution; local vs production
+│   ├── starlark-rule.md      # Anatomy of the custom rule
+│   └── performance.md        # Measured build performance
 ├── .bazelversion              # Bazel version selected by Bazelisk
 ├── .bazelrc                   # Bazel build configuration
 ├── MODULE.bazel               # Bazel module dependencies
@@ -66,6 +85,9 @@ Install the following tools:
 - A supported C++ compiler and build tools
 - JDK 17 for the Java target
 - Python 3
+- Docker (optional, only for the remote cache levels)
+
+Rust, Node.js, and the TypeScript compiler do **not** need to be installed: Bazel downloads pinned toolchains for them on the first build.
 
 On macOS, you can install Bazelisk with Homebrew:
 
@@ -93,12 +115,18 @@ bazel test //... --test_output=errors
 bazel run //cpp:hello
 bazel run //java:hello
 bazel run //python:hello
+bazel run //rust:hello
+bazel run //typescript:hello
+bazel run //starlark:demo
+
+# Or run all of them and check their output
+deploy/smoke-test.sh
 
 # Build the release bundle
 bazel build //:release_bundle
 ```
 
-The examples print greetings from C++, Java, and Python. Bazelisk reads `.bazelversion` and downloads the corresponding Bazel version when necessary.
+Each example prints a greeting such as `Hello from Rust + Bazel!`. Bazelisk reads `.bazelversion` and downloads the corresponding Bazel version when necessary.
 
 ## CI/CD pipelines
 
@@ -111,7 +139,7 @@ It is configured to run on:
 - Pull requests
 - Manual workflow dispatch
 
-The workflow uses Ubuntu and macOS runners to build all targets, run tests, and smoke-test the three language examples. If a job fails, available Bazel test logs are uploaded as workflow artifacts.
+The workflow uses Ubuntu and macOS runners to build all targets, run all tests (including the sharded test), and smoke-test every example with `deploy/smoke-test.sh`. If a job fails, available Bazel test logs are uploaded as workflow artifacts.
 
 To inspect results, open the repository's **Actions** tab on GitHub.
 
@@ -125,7 +153,7 @@ The intended pipeline validates the same project through the following steps:
 2. Install or invoke Bazelisk.
 3. Build all Bazel targets.
 4. Run automated tests.
-5. Smoke-test the C++, Java, and Python examples.
+5. Smoke-test every example (C++, Java, Python, Rust, TypeScript, Starlark demo) with `deploy/smoke-test.sh`.
 6. Build and inspect `bazel-bin/release_bundle.tar.gz`.
 7. Upload test logs and the release bundle as Buildkite artifacts, where available.
 
@@ -139,7 +167,7 @@ To enable Buildkite CI:
 
 GitHub Actions and Buildkite are independent CI systems. A successful GitHub Actions run does not establish that Buildkite is configured or passing.
 
-## Learning path: Levels 1–10
+## Learning path: Levels 1–15
 
 ### Level 1 — Hello World
 
@@ -182,6 +210,8 @@ bazel build //... --jobs=auto --profile=/tmp/parallel.profile
 
 bazel analyze-profile /tmp/parallel.profile
 ```
+
+Measured results for this repo are in Level 15.
 
 Build times depend on hardware, dependencies, and cache state. A small project may not show a meaningful parallel-build speedup.
 
@@ -267,6 +297,58 @@ Container publishing is a separate operation from building the release bundle. I
 Read [`docs/remote-execution.md`](docs/remote-execution.md).
 
 Production remote execution requires a compatible Remote Execution API service, workers, toolchains, platform properties, storage, monitoring, and access controls. This repository documents the concepts; it does not claim that a remote execution cluster is provisioned.
+
+### Level 11 — Rust
+
+```bash
+bazel run //rust:hello        # Hello from Rust + Bazel!
+bazel test //rust/...
+```
+
+`rules_rust` is added in `MODULE.bazel`, and its module extension downloads a pinned toolchain (rustc 1.86.0, edition 2021). No `rustup` or Cargo is involved. `rust/` mirrors `cpp/`: `rust_library` → `rust_binary`, and `rust_test(crate = ":hello_lib")` runs the library's own `#[cfg(test)]` unit tests.
+
+Things to notice:
+- `bazel aquery //rust:hello` shows the `Rustc` action Bazel runs, with the full `rustc` command line. The first build also compiles helper tools that rules_rust needs (the `[for tool]` actions in the build output).
+- Target patterns: `//rust/...` (everything below `rust/`) and `//rust:all` (everything in the package) are valid. `//rust:...` is not.
+
+### Level 12 — TypeScript
+
+```bash
+bazel run //typescript:hello  # Hello from TypeScript + Bazel!
+bazel test //typescript/...
+```
+
+Built with `aspect_rules_ts` on `aspect_rules_js`, with Node.js 22.23.4 and TypeScript 5.9.3 pinned in `MODULE.bazel`. The package has no npm dependencies, so there is no `package.json` or pnpm lockfile: `rules_ts` downloads the compiler itself.
+
+- `ts_project` compiles `.ts` to `.js` + `.d.ts`. `transpiler = "tsc"` must be chosen explicitly (rules_ts refuses to guess), and attributes such as `declaration` must match `tsconfig.json`, which rules_ts validates.
+- `js_binary` / `js_test` run the compiled JavaScript with the hermetic Node toolchain. The test needs no framework: an uncaught exception exits non-zero, which Bazel records as a failure.
+- Type errors fail the *build*, not just the test, because `tsc` type-checks as part of the compile action.
+
+A real project adds `npm_translate_lock` with a `pnpm-lock.yaml` for npm packages; that was left out to keep the example minimal.
+
+### Level 13 — Custom Starlark rule
+
+```bash
+bazel run //starlark:demo                    # prints a greeting from a generated header
+cat bazel-bin/starlark/generated_greeting.h
+bazel test //starlark/...
+```
+
+`starlark/defs.bzl` defines `greeting_header`, a real `rule()`: it takes a template file plus string attributes, registers a `ctx.actions.expand_template` action that generates a C++ header, and returns `DefaultInfo` and a custom `GreetingInfo` provider. A `cc_binary` compiles the generated header. A second rule, `greeting_manifest`, accepts only targets that provide `GreetingInfo`.
+
+Read [`docs/starlark-rule.md`](docs/starlark-rule.md) for attributes, actions, providers, the loading/analysis/execution phases, and how a rule differs from a macro and a genrule.
+
+### Level 14 — Working remote cache
+
+```bash
+deploy/demo-remote-cache.sh
+```
+
+Level 6 introduced the idea; this level runs it. The script starts `bazel-remote` from an empty cache, does a clean build with `--config=remote-cache` (uploading results), cleans again, and rebuilds. The second build reports `47 remote cache hit`: every action that ran locally the first time was downloaded instead. Level 6 has the measured output. [`docs/remote-execution.md`](docs/remote-execution.md) compares this local setup with what a production cache and remote execution additionally need.
+
+Try next:
+- Add `--execution_log_json_file=/tmp/exec.json` to the second build and look for `"runner": "remote cache hit"` and `"cacheHit": true`.
+- Change one `.cc` file between the two builds and see which actions miss the cache.
 
 ### Level 15 — Test sharding and build performance
 
@@ -355,6 +437,8 @@ Common issues:
 - **C++ build fails:** Check that the compiler and required build tools are installed.
 - **Buildkite does not start:** Confirm the pipeline is connected to the correct repository, the YAML file is committed, and the pipeline is configured to upload it.
 - **Buildkite cannot run a job:** Check the configured queue and whether an eligible agent or hosted execution environment is available.
+- **`rules_ts` asks you to select a transpiler, or reports that attributes don't match the tsconfig:** set `transpiler = "tsc"` on the `ts_project`, and make attributes such as `declaration` match `tsconfig.json`.
+- **macOS warning `deployment target in MACOSX_DEPLOYMENT_TARGET was set to 10.11` while compiling Rust:** harmless. It comes from the default Apple C/C++ toolchain settings.
 - **Release archive is missing:** Run `bazel build //:release_bundle` and inspect the build output.
 - **`--config=remote-cache` fails with `Failed to query remote execution capabilities`:** the local cache is not running. Start it with `docker compose -f deploy/docker-compose.yml up -d`, or build without the config.
 - **Remote execution fails:** Confirm the endpoint, credentials, and remote service configuration. Remote execution is not provisioned by this repository.
@@ -369,6 +453,9 @@ This project demonstrates several practical build and release engineering princi
 - A green build should be supported by actual test results and artifact validation.
 - Local caching, remote caching, and remote execution are different capabilities and should be documented accurately.
 - Release artifacts should be verified before being handed to downstream consumers.
+- Rules with typed attributes and providers scale better than shell-based genrules once build logic is shared.
+- Cache hits depend on identical action keys; hermetic, pinned toolchains are what make them possible.
+- Performance work should start from a profile. Here the critical path was toolchain setup, not application code.
 
 ## License
 
