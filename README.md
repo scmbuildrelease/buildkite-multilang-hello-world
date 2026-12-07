@@ -20,7 +20,8 @@ The repository contains C++, Java, and Python examples in one Bazel workspace. I
 | GitHub Actions CI | Configured |
 | Release bundle target | Implemented |
 | Buildkite pipeline | Requires a non-empty pipeline configuration and Buildkite setup |
-| Remote cache / execution | Examples and architecture documented; requires an external service |
+| Remote cache | Runs locally: `bazel-remote` in Docker, opt-in via `--config=remote-cache` |
+| Remote execution | Architecture documented only; no execution cluster is provisioned |
 
 > **Note:** A committed pipeline configuration is not proof that the pipeline has run successfully. Buildkite status should be reported only after a real build has completed.
 
@@ -197,17 +198,30 @@ Local caching is available without a separate remote caching service.
 
 ### Level 6 — Remote caching
 
-The repository includes example remote-cache settings in `.bazelrc`. They remain disabled until a compatible service is configured.
+A remote cache stores action results (keyed by action digest) so that *another* build can download them instead of rerunning them. This repository runs a real one locally: [`bazel-remote`](https://github.com/buchgr/bazel-remote) in Docker, defined in `deploy/docker-compose.yml`.
 
-A typical configuration may look like this:
+```bash
+# One-shot demo: empty cache -> clean cold build (uploads) -> clean rebuild (downloads)
+deploy/demo-remote-cache.sh
 
-```text
-# Example only — replace with a real endpoint.
-# build:remote --remote_cache=grpcs://YOUR_CACHE_ENDPOINT
-# build:remote --remote_upload_local_results
+# Or by hand
+docker compose -f deploy/docker-compose.yml up -d
+bazel build //... --config=remote-cache
+docker compose -f deploy/docker-compose.yml down -v   # stop and delete cached data
 ```
 
-A production setup also requires appropriate authentication, access controls, and service configuration. Do not commit credentials or tokens.
+The `remote-cache` config in `.bazelrc` is **opt-in**: a plain `bazel build //...` never contacts the cache. With the config set, the cache has to be running; otherwise Bazel fails with `Failed to query remote execution capabilities`.
+
+Result of the demo on this machine (Apple Silicon Mac, Bazel 8.8.1, 2026-12-07, `//...`):
+
+| Build | Elapsed (run 1 / run 2) | Bazel process summary |
+|---|---|---|
+| 1: `bazel clean`, empty cache | 9.9 s / 10.7 s | `221 processes: 174 internal, 41 darwin-sandbox, 6 worker` |
+| 2: `bazel clean`, cache populated | 2.5 s / 2.9 s | `221 processes: 47 remote cache hit, 174 internal` |
+
+All 47 actions that ran locally in build 1 were downloaded in build 2. "Internal" processes are bookkeeping Bazel does itself (symlinks, manifests) and are never cached remotely. External dependencies were fetched beforehand and are not counted in either build. Exact numbers vary between runs; see Level 15 for repeated measurements.
+
+What this does **not** show: sharing between machines. Cache hits require identical action keys, so a Linux CI runner and a macOS laptop (different toolchains) mostly will not share C++/Rust results. A shared production cache also needs TLS, authentication, access control, sizing/eviction policy, and monitoring; see [`docs/remote-execution.md`](docs/remote-execution.md). The `build:remote` lines in `.bazelrc` remain commented placeholders for such a service. Do not commit credentials or tokens.
 
 ### Level 7 — CI automation
 
@@ -278,7 +292,8 @@ Common issues:
 - **Buildkite does not start:** Confirm the pipeline is connected to the correct repository, the YAML file is committed, and the pipeline is configured to upload it.
 - **Buildkite cannot run a job:** Check the configured queue and whether an eligible agent or hosted execution environment is available.
 - **Release archive is missing:** Run `bazel build //:release_bundle` and inspect the build output.
-- **Remote caching or execution fails:** Confirm the endpoint, credentials, and remote service configuration. These features are not enabled automatically by this demo.
+- **`--config=remote-cache` fails with `Failed to query remote execution capabilities`:** the local cache is not running. Start it with `docker compose -f deploy/docker-compose.yml up -d`, or build without the config.
+- **Remote execution fails:** Confirm the endpoint, credentials, and remote service configuration. Remote execution is not provisioned by this repository.
 
 ## Engineering takeaways
 

@@ -4,7 +4,18 @@ build --show_result=10
 # Independent actions are scheduled in parallel by default.
 # Compare: bazel build //... --jobs=1 vs --jobs=auto
 # Local action/output caching is enabled by default.
-# Optional remote cache (configure a real authorized endpoint first):
+
+# Local remote cache (opt-in): start it with
+#   docker compose -f deploy/docker-compose.yml up -d
+# then build with --config=remote-cache. Default builds never use it.
+build:remote-cache --remote_cache=grpc://localhost:9092
+build:remote-cache --remote_upload_local_results
+build:remote-cache --remote_timeout=10s
+# Note: with this config the cache must be running. If it is unreachable, Bazel fails
+# with "Failed to query remote execution capabilities" (--remote_local_fallback only
+# covers remote *execution*, so it does not help here). Drop the --config to build locally.
+
+# Production-shaped examples (placeholders; need a real, authenticated service):
 # build:remote --remote_cache=grpcs://YOUR_CACHE_ENDPOINT
 # build:remote --remote_upload_local_results
 # Optional remote execution (requires a compatible provisioned service):
