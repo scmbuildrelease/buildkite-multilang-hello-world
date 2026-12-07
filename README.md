@@ -268,6 +268,54 @@ Read [`docs/remote-execution.md`](docs/remote-execution.md).
 
 Production remote execution requires a compatible Remote Execution API service, workers, toolchains, platform properties, storage, monitoring, and access controls. This repository documents the concepts; it does not claim that a remote execution cluster is provisioned.
 
+### Level 15 — Test sharding and build performance
+
+#### Test sharding
+
+Sharding splits **one test target** into N processes that Bazel can run in parallel. Bazel already runs *different* test targets in parallel, so sharding is only for a single slow target. `//sharding:sharded_test` has 8 cases of 0.5 s each and `shard_count = 4`:
+
+```bash
+bazel test //sharding:sharded_test
+cat bazel-testlogs/sharding/sharded_test/shard_*_of_4/test.log | grep '^shard'
+# shard 1 of 4: running 2/8 cases: ['test_case_00', 'test_case_04']
+# shard 2 of 4: running 2/8 cases: ['test_case_01', 'test_case_05']
+# ...
+```
+
+**The test has to cooperate.** Bazel only sets environment variables. It is up to the test runner to act on them:
+
+- `TEST_TOTAL_SHARDS` / `TEST_SHARD_INDEX`: run only "your" slice of the cases. `sharding/sharded_test.py` runs case *i* when `i % TEST_TOTAL_SHARDS == TEST_SHARD_INDEX`.
+- `TEST_SHARD_STATUS_FILE`: touch it to tell Bazel the runner supports sharding. If a runner ignores these variables, every shard runs the full suite, which costs N times the time for nothing. Python's `unittest` ignores them, so this test filters its own cases. GoogleTest and JUnit through Bazel's test runner do it automatically.
+
+**`--test_sharding_strategy`** decides how many shards are actually used:
+
+| Strategy | Meaning | `//sharding:sharded_test` |
+|---|---|---|
+| `explicit` (default) | Use `shard_count` from the BUILD file | 4 shards |
+| `disabled` | Ignore `shard_count`; run each test as one process | 1 process, 8/8 cases |
+| `forced=k` | Use k shards, overriding `shard_count` | k shards |
+
+Measured on an Apple M3 (8 cores, 8 GB RAM, macOS 15.7.3), Bazel 8.8.1, 2026-12-07. Each strategy ran twice with `--nocache_test_results`; Bazel's reported elapsed time:
+
+| Command | Shards | Elapsed (run 1 / run 2) |
+|---|---|---|
+| `--test_sharding_strategy=disabled` | 1 | 4.38 s / 4.35 s |
+| `--test_sharding_strategy=forced=2` | 2 | 2.44 s / 2.41 s |
+| default (`explicit`, `shard_count = 4`) | 4 | 1.42 s / 1.35 s |
+| `--test_sharding_strategy=forced=8` | 8 | 1.19 s / 1.02 s |
+| `--local_test_jobs=1 --test_sharding_strategy=disabled` | 1 | 4.38 s / 4.33 s |
+| `--local_test_jobs=1` (4 shards, run one after another) | 4 | 5.19 s / 5.04 s |
+
+**When it helps:** one test target dominates the wall-clock time, its cases are independent, and idle cores exist (locally) or many executors exist (remote execution / CI). Here, 4 shards cut 4.4 s to 1.4 s.
+
+**When it hurts:**
+- *Each shard pays the fixed startup cost.* `--test_summary=detailed` with 8 shards shows each taking about 0.8 s for 0.5 s of work: about 0.3 s is Python interpreter and test setup, repeated in every shard. Going from 4 to 8 shards saved about 0.3 s of wall time while adding about 1.2 s of total process time.
+- *No free capacity.* With one test slot (`--local_test_jobs=1`) the shards run in sequence, and sharding is **slower** than not sharding (5.0–5.2 s vs 4.3–4.4 s).
+- *Uneven or shared work.* Wall time is set by the slowest shard, so a lopsided split wastes the others. Cases that share an expensive fixture rebuild it in every shard.
+- *The runner doesn't cooperate.* Every shard runs everything.
+
+Rule of thumb: shard a test only when it is the long pole, and pick `shard_count` from measurements, not from the core count.
+
 ## Troubleshooting and diagnostics
 
 ```bash

@@ -6,6 +6,7 @@ py_library(
     name = "hello_lib",
     srcs = ["greeting.py"],
     imports = ["."],
+    visibility = ["//sharding:__pkg__"],
 )
 
 
