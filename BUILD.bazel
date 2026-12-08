@@ -13,11 +13,12 @@ filegroup(
 
 genrule(
     name = "release_bundle",
-    srcs = ["//cpp:hello", "//java:hello_deploy.jar", "//python:hello.py"],
+    srcs = ["//cpp:hello", "//java:hello_deploy.jar", "//python:hello.py", "//python:greeting.py"],
     outs = ["release_bundle.tar.gz"],
     cmd = "mkdir -p $(@D)/release_bundle/cpp $(@D)/release_bundle/java $(@D)/release_bundle/python && " +
           "cp $(location //cpp:hello) $(@D)/release_bundle/cpp/hello && " +
           "cp $(location //java:hello_deploy.jar) $(@D)/release_bundle/java/hello.jar && " +
           "cp $(location //python:hello.py) $(@D)/release_bundle/python/hello.py && " +
+          "cp $(location //python:greeting.py) $(@D)/release_bundle/python/greeting.py && " +
           "tar -czf $@ -C $(@D) release_bundle",
 )

@@ -23,7 +23,8 @@ The repository contains C++, Java, Python, Rust, and TypeScript examples in one 
 | Build performance | Measured on one machine ([`docs/performance.md`](docs/performance.md)) |
 | GitHub Actions CI | Configured |
 | Release bundle target | Implemented |
-| Buildkite pipeline | Requires a non-empty pipeline configuration and Buildkite setup |
+| Buildkite pipeline | Pipeline committed (`.buildkite/pipeline.yml`); not yet connected to or run in Buildkite |
+| Container image publishing | Workflow committed (`.github/workflows/publish-package.yml`); runs on published GitHub releases |
 | Remote cache | Runs locally: `bazel-remote` in Docker, opt-in via `--config=remote-cache` |
 | Remote execution | Architecture documented only; no execution cluster is provisioned |
 
@@ -50,7 +51,8 @@ The repository contains C++, Java, Python, Rust, and TypeScript examples in one 
 │   └── pipeline.yml          # Buildkite pipeline definition
 ├── .github/
 │   └── workflows/
-│       └── bazel.yml         # GitHub Actions CI
+│       ├── bazel.yml         # GitHub Actions CI
+│       └── publish-package.yml # Publishes the C++ container image to GHCR on release
 ├── cpp/                      # C++ example and tests
 ├── java/                     # Java example
 ├── python/                   # Python example
@@ -145,21 +147,21 @@ To inspect results, open the repository's **Actions** tab on GitHub.
 
 ### Buildkite
 
-The Buildkite pipeline definition belongs in `.buildkite/pipeline.yml` in this repository. The file is version-controlled in GitHub, but **Buildkite executes it** after a Buildkite pipeline has been connected and configured to upload that file.
+The Buildkite pipeline is committed in `.buildkite/pipeline.yml`. The file is version-controlled in GitHub, but **Buildkite executes it**, and only after a Buildkite pipeline has been connected to this repository and configured to upload that file. That has not been done yet, so the pipeline has never run.
 
-The intended pipeline validates the same project through the following steps:
+The pipeline runs one step on the `hosted-linux` agent queue inside the `maven:3.9-eclipse-temurin-17` image (Java 17 included):
 
-1. Prepare the build environment and install required dependencies.
-2. Install or invoke Bazelisk.
+1. Install build dependencies with `apt-get` (`build-essential`, `curl`, `git`, `python3`, `zip`, `unzip`).
+2. Download Bazelisk v1.26.0.
 3. Build all Bazel targets.
 4. Run automated tests.
 5. Smoke-test every example (C++, Java, Python, Rust, TypeScript, Starlark demo) with `deploy/smoke-test.sh`.
-6. Build and inspect `bazel-bin/release_bundle.tar.gz`.
-7. Upload test logs and the release bundle as Buildkite artifacts, where available.
+6. Build `//:release_bundle` and list the contents of `bazel-bin/release_bundle.tar.gz`.
+7. Upload test logs and the release bundle as Buildkite artifacts (`artifact_paths`).
 
 To enable Buildkite CI:
 
-1. Ensure `.buildkite/pipeline.yml` contains the actual pipeline configuration and is committed to the `main` branch.
+1. Make sure the agent queue `hosted-linux` exists in your Buildkite cluster, or change `agents.queue` in the file.
 2. Connect `scmbuildrelease/buildkite-multilang-hello-world` to Buildkite.
 3. Configure the pipeline to upload steps from `.buildkite/pipeline.yml`.
 4. Confirm that the configured agent queue and execution environment match the pipeline.
@@ -278,19 +280,45 @@ test -s bazel-bin/release_bundle.tar.gz
 tar -tzf bazel-bin/release_bundle.tar.gz
 ```
 
-The bundle includes outputs for the example applications, including the Java deploy JAR. Verify its contents after building rather than assuming the artifact exists.
+The bundle contains the C++ binary, the Java deploy JAR, and the Python entry point together with the `greeting.py` module it imports. Each one runs from the extracted archive:
+
+```bash
+mkdir -p /tmp/bundle && tar -xzf bazel-bin/release_bundle.tar.gz -C /tmp/bundle
+cd /tmp/bundle/release_bundle
+./cpp/hello                 # built for the host OS and CPU
+java -jar java/hello.jar
+python3 python/hello.py
+```
+
+Verify the contents after building rather than assuming the artifact is complete.
 
 ### Level 9 — Docker and container packaging
 
 Docker Desktop is optional for local container workflows.
 
 ```bash
-bazel build //cpp:hello
 ./deploy/deploy.sh
-docker run --rm bazel-hello:local
+docker run --rm bazel-hello:local   # Hello from C++ + Bazel!
 ```
 
-Container publishing is a separate operation from building the release bundle. If using GitHub Container Registry, verify the publishing workflow, repository permissions, and image tags before relying on a published image.
+The image (`deploy/Dockerfile`) is `debian:bookworm-slim`, so it needs a **Linux** binary. On a Linux host `deploy.sh` builds `//cpp:hello` with Bazel directly. On macOS a host build would produce a Mach-O binary that cannot run in the container, so `deploy.sh` runs the Bazel build inside a `debian:bookworm` container instead (same glibc and libstdc++ as the runtime image, same CPU architecture as the host). The first run downloads Bazel and the toolchains into the Docker volume `bazel-hello-linux-builder-cache`, which speeds up later runs; remove it with `docker volume rm bazel-hello-linux-builder-cache`.
+
+#### Publishing the image to GitHub Container Registry
+
+Publishing a container image is separate from building the release bundle. `.github/workflows/publish-package.yml` builds `//cpp:hello` on an Ubuntu runner and pushes the image to `ghcr.io/OWNER/REPOSITORY` (the repository name, lowercased).
+
+1. Create and publish a GitHub release with a tag such as `v1.0.0`.
+2. The **Publish container package** workflow runs automatically and pushes both the `v1.0.0` and `latest` image tags.
+3. If the release already existed when the workflow was added, open **Actions** → **Publish container package** → **Run workflow**, and enter that existing tag.
+
+After it succeeds, the package appears in the repository's **Packages** section. Pull and run it with:
+
+```bash
+docker pull ghcr.io/OWNER/REPOSITORY:v1.0.0
+docker run --rm ghcr.io/OWNER/REPOSITORY:v1.0.0
+```
+
+The workflow uses the built-in `GITHUB_TOKEN` with `packages: write`; no personal token is stored in the repository. Images are built on an x86_64 runner, so on Apple Silicon Docker runs them under emulation.
 
 ### Level 10 — Remote execution architecture
 
