@@ -3,11 +3,7 @@ module(name = "bazel_multilang_hello_world", version = "1.0.0")
 bazel_dep(name = "rules_python", version = "1.5.0")
 bazel_dep(name = "rules_java", version = "8.6.1")
 bazel_dep(name = "rules_jvm_external", version = "6.7")
-bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "rules_rust", version = "0.75.0")
-bazel_dep(name = "rules_nodejs", version = "6.7.7")
-bazel_dep(name = "aspect_rules_js", version = "3.6.1")
-bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+bazel_dep(name = "platforms", version = "1.0.0")
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.12")
@@ -22,21 +18,3 @@ maven.install(
     repositories = ["https://repo1.maven.org/maven2"],
 )
 use_repo(maven, "maven")
-
-rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
-rust.toolchain(
-    edition = "2021",
-    versions = ["1.86.0"],
-)
-use_repo(rust, "rust_toolchains")
-register_toolchains("@rust_toolchains//:all")
-
-# Node.js toolchain used by js_binary / js_test.
-node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
-node.toolchain(node_version = "22.23.4")
-
-# TypeScript compiler fetched by rules_ts (no package.json / pnpm lockfile needed
-# because this package has no npm dependencies).
-rules_ts_ext = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
-rules_ts_ext.deps(version = "5.9.3")
-use_repo(rules_ts_ext, "npm_typescript")

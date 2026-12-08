@@ -1,12 +1,11 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
-exports_files(["hello.py", "greeting.py"])
+exports_files(["hello.py"])
 
 py_library(
     name = "hello_lib",
     srcs = ["greeting.py"],
     imports = ["."],
-    visibility = ["//sharding:__pkg__"],
 )
 
 

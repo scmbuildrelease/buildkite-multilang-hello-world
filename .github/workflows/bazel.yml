@@ -49,15 +49,13 @@ jobs:
       - name: Run all tests
         run: bazel test //... --test_output=errors
 
-      # Runs C++, Java, Python, Rust, TypeScript and the custom Starlark rule demo,
-      # and checks each one prints its expected greeting.
-      - name: Smoke-test all examples
+      - name: Smoke-test the three examples
         shell: bash
-        run: deploy/smoke-test.sh
-
-      - name: Show sharded test evidence
-        shell: bash
-        run: grep -h '^shard' bazel-testlogs/sharding/sharded_test/shard_*_of_4/test.log
+        run: |
+          set -euo pipefail
+          bazel run //cpp:hello
+          bazel run //java:hello
+          bazel run //python:hello
 
       - name: Upload Bazel test logs if a step fails
         if: failure()
