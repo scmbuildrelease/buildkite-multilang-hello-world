@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# REPOSITORY HOOK: pre-command — runs on the agent immediately before the job's
+# command, in the same job environment. Exported variables are visible to the
+# command. Keep it fast and side-effect free: it runs for EVERY job.
+set -euo pipefail
+echo "--- :wrench: pre-command (repository hook)"
+
+# Job-scoped scratch space, removed again by the pre-exit hook.
+SHOWCASE_JOB_TMP="$(mktemp -d "${TMPDIR:-/tmp}/showcase-job.XXXXXX")"
+export SHOWCASE_JOB_TMP
+export TMPDIR="${SHOWCASE_JOB_TMP}"
+export PYTHONDONTWRITEBYTECODE=1
+
+echo "job: ${BUILDKITE_LABEL:-local} (${BUILDKITE_JOB_ID:-n/a}) on agent ${BUILDKITE_AGENT_NAME:-local}"
+echo "retry count: ${BUILDKITE_RETRY_COUNT:-0}  parallel job: ${BUILDKITE_PARALLEL_JOB:-n/a}"
+
+# Defence in depth: ask the agent to redact any secret-looking values that were
+# injected into this job, in case a tool echoes them. (The agent already redacts
+# variables matching BUILDKITE_REDACTED_VARS, e.g. *_TOKEN, *_SECRET, *_PASSWORD.)
+if [[ "${BUILDKITE:-}" == "true" ]] && command -v buildkite-agent >/dev/null 2>&1; then
+  while IFS='=' read -r name _; do
+    case "${name}" in
+      *_TOKEN|*_SECRET|*_PASSWORD|*_API_KEY)
+        if [[ "${name}" != BUILDKITE_* ]]; then
+          printenv "${name}" | buildkite-agent redactor add >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+  done < <(env)
+fi

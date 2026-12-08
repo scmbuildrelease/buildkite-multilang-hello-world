@@ -1,6 +1,13 @@
-bazel-*
+/bazel-*
 .DS_Store
 *.profile
 *.log
 *.tar.gz
 .env
+# Showcase outputs (local demo and CI step outputs)
+out/
+dist/
+.venv/
+.cache/
+__pycache__/
+*.pyc

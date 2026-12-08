@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# REPOSITORY HOOK: post-checkout — runs on the agent after the agent checks out
+# the source, before the job's command. Repository hooks live in the repo, so
+# agent-level hooks (environment, checkout, pre-bootstrap) cannot be defined here:
+# they run before the code exists on disk. See examples/agent-hooks/.
+set -euo pipefail
+echo "--- :git: post-checkout (repository hook)"
+cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$(pwd)}"
+echo "commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)  branch: ${BUILDKITE_BRANCH:-local}"
+# Fail fast if step scripts lost their executable bit (a common cross-platform mistake).
+non_exec="$(find .buildkite/scripts -name '*.sh' ! -name lib.sh ! -perm -u+x -print)"
+if [[ -n "${non_exec}" ]]; then
+  echo "step scripts are not executable: ${non_exec}" >&2
+  exit 1
+fi

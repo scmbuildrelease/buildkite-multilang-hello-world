@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# REPOSITORY HOOK: post-command — runs on the agent after the command finishes,
+# whether it passed or failed. BUILDKITE_COMMAND_EXIT_STATUS holds its exit code.
+# (If the agent itself is lost, no hooks run; Buildkite records exit status -1.)
+set -euo pipefail
+status="${BUILDKITE_COMMAND_EXIT_STATUS:-0}"
+echo "--- :mag: post-command (repository hook): exit status ${status}"
+case "${status}" in
+  0)  ;;
+  1)  echo "classification: code defect (Bazel build/analysis failure) - not retried automatically" ;;
+  3)  echo "classification: code defect (tests failed) - not retried automatically" ;;
+  65) echo "classification: artifact validation failure - not retried automatically" ;;
+  75) echo "classification: transient infrastructure failure - eligible for automatic retry" ;;
+  *)  echo "classification: unexpected exit code ${status}" ;;
+esac
+
+# On failure, keep Bazel's own log of the last command for diagnosis.
+if [[ "${status}" != "0" ]] && command -v bazel >/dev/null 2>&1; then
+  mkdir -p out/diagnostics
+  log="$(bazel info command_log 2>/dev/null || true)"
+  if [[ -n "${log}" && -f "${log}" ]]; then
+    cp "${log}" "out/diagnostics/bazel-command-${BUILDKITE_JOB_ID:-local}.log"
+    if [[ "${BUILDKITE:-}" == "true" ]] && command -v buildkite-agent >/dev/null 2>&1; then
+      buildkite-agent artifact upload "out/diagnostics/*" || true
+    fi
+  fi
+fi

@@ -1,0 +1,79 @@
+# PLUGIN EXAMPLES (optional; suggested slug: buildkite-showcase-plugins).
+#
+# The core pipeline and the local demo use no third-party plugins. This file shows
+# where pinned plugins add real value. Each needs agent-side prerequisites noted
+# below, so it is validated statically here but only runs on a suitably prepared
+# Buildkite agent. Plugin versions are pinned; never use an unpinned plugin.
+
+agents:
+  queue: "${BK_QUEUE_BUILD:-linux-build}"
+
+# Native notifications (not a plugin). Requires the Slack notification service to
+# be configured for the organisation; the channel name is a placeholder.
+notify:
+  - slack:
+      channels:
+        - "#placeholder-ci-alerts"
+    if: build.state == "failed" && build.branch == pipeline.default_branch
+
+steps:
+  # cache: persist Bazel's repository cache (downloaded external deps) between
+  # ephemeral agents. The key changes whenever MODULE.bazel.lock changes.
+  # Prerequisite: a cache backend (fs on persistent agents, or s3/gcs + credentials).
+  - label: ":bazel: Build with repository cache"
+    key: cached-build
+    command: .buildkite/scripts/bazel_build.sh cpp
+    env:
+      SHOWCASE_REPO_CACHE_DIR: ".cache/bazel-repo"
+    timeout_in_minutes: 20
+    plugins:
+      - cache#v1.12.0:
+          path: ".cache/bazel-repo"
+          manifest: "MODULE.bazel.lock"
+          restore: pipeline
+          save: file
+
+  # test-collector: send Bazel's JUnit XML to Buildkite Test Engine for flaky-test
+  # detection and timing trends. Prerequisite: a Test Engine suite; its API token
+  # is injected at runtime from Buildkite Secrets (never committed).
+  - label: ":test_tube: Unit tests with Test Engine"
+    key: collected-tests
+    depends_on: cached-build
+    command: .buildkite/scripts/run_tests.sh cpp unit default
+    timeout_in_minutes: 15
+    secrets:
+      - BUILDKITE_ANALYTICS_TOKEN
+    plugins:
+      - test-collector#v1.12.0:
+          files: "out/test-results/**/test.xml"
+          format: "junit"
+
+  - label: ":package: Package"
+    key: plugin-package
+    depends_on: collected-tests
+    command: .buildkite/scripts/package_release.sh
+    timeout_in_minutes: 15
+    artifact_paths:
+      - "dist/*"
+
+  # artifacts: declarative download before the command runs (equivalent to
+  # `buildkite-agent artifact download dist/* .` inside the script).
+  - label: ":white_check_mark: Verify via artifacts plugin"
+    key: plugin-verify
+    depends_on: plugin-package
+    command: python3 scripts/verify_release.py --dist dist
+    timeout_in_minutes: 10
+    plugins:
+      - artifacts#v1.11.0:
+          download: "dist/*"
+
+  # docker: run a pure-Python step in a pinned container image instead of relying
+  # on the agent's Python. Prerequisite: Docker on the agent.
+  - label: ":docker: Validate pipelines in a container"
+    key: containerised-validation
+    command: "pip install --quiet -r requirements-dev.txt && python scripts/validate_pipeline.py .buildkite/pipeline.yml .buildkite/pipelines/release.yml"
+    timeout_in_minutes: 10
+    plugins:
+      - docker#v5.15.0:
+          image: "python:3.12-slim"
+          propagate-environment: true

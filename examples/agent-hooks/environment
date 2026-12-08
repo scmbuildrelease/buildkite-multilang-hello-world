@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# AGENT HOOK EXAMPLE — NOT ACTIVE. This file is documentation, not configuration.
+#
+# Agent hooks live on the agent host (the agent's `hooks-path`, for example
+# /etc/buildkite-agent/hooks/environment) and are managed by whoever operates the
+# agent fleet, not by the repository. The `environment` hook runs before checkout,
+# for every job on that agent, which makes it the right place to:
+#   * inject secrets scoped to the pipeline that is running;
+#   * point jobs at host-level caches on long-lived agents.
+# Secret names below are placeholders. Never commit real values.
+set -euo pipefail
+
+# 1. Host-level Bazel disk cache shared by every job on a persistent agent.
+#    .buildkite/scripts/lib.sh adds --disk_cache=$BAZEL_DISK_CACHE when set.
+export BAZEL_DISK_CACHE="${HOME}/.cache/buildkite-showcase/bazel-disk"
+
+# 2. Pipeline-scoped secrets fetched at runtime from Buildkite Secrets.
+#    Only the release pipeline receives the (placeholder) registry token.
+if [[ "${SHOWCASE_SIMULATION:-}" == "1" ]]; then
+  echo "[simulation] skipping secret retrieval (no real agent)"
+elif [[ "${BUILDKITE_PIPELINE_SLUG:-}" == "buildkite-showcase-release" ]]; then
+  ARTIFACT_REGISTRY_TOKEN="$(buildkite-agent secret get ARTIFACT_REGISTRY_TOKEN)"
+  export ARTIFACT_REGISTRY_TOKEN
+  # Values of *_TOKEN variables are redacted from job logs by default
+  # (BUILDKITE_REDACTED_VARS); `redactor add` covers values under other names.
+fi

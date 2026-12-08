@@ -1,0 +1,125 @@
+# FAILURE-SCENARIOS pipeline (suggested slug: buildkite-showcase-failures).
+# Upload with: buildkite-agent pipeline upload .buildkite/pipelines/failure-scenarios.yml
+#
+# Every step here fails on purpose, for a real reason, so you can see in the
+# Buildkite UI how each kind of failure is handled:
+#   * genuine code defects fail fast and are never retried automatically;
+#   * transient infrastructure failures are retried a bounded number of times;
+#   * timeouts and tampered artifacts fail without retries.
+# `soft_fail` is scoped to the EXPECTED exit status only: if a scenario fails in
+# an unexpected way the build turns red.
+
+env:
+  FAILURE_DEMO: "true"
+
+agents:
+  queue: "${BK_QUEUE_BUILD:-linux-build}"
+
+steps:
+  - group: ":bug: Genuine code defects - no automatic retry"
+    key: code-defects
+    steps:
+      - label: ":hammer: Compilation failure"
+        key: compile-failure
+        command: bazel build --config=ci //failure_demo:broken_compile
+        timeout_in_minutes: 15
+        soft_fail:
+          - exit_status: 1
+        retry:
+          automatic:
+            - exit_status: -1       # only an agent loss would be retried
+              limit: 2
+
+      - label: ":jigsaw: Missing dependency"
+        key: missing-dependency
+        command: bazel build --config=ci //failure_demo:missing_dependency
+        timeout_in_minutes: 15
+        soft_fail:
+          - exit_status: 1
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+
+      - label: ":test_tube: Unit test failure"
+        key: unit-test-failure
+        command: bazel test --config=ci //failure_demo:failing_unit_test
+        timeout_in_minutes: 15
+        soft_fail:
+          - exit_status: 3
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+
+      - label: ":link: Integration test failure"
+        key: integration-test-failure
+        command: bazel test --config=ci //failure_demo:failing_integration_test
+        timeout_in_minutes: 15
+        soft_fail:
+          - exit_status: 3
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+
+  - group: ":cloud: Infrastructure failures - bounded automatic retry"
+    key: infra-failures
+    steps:
+      - label: ":repeat: Transient failure that recovers"
+        key: transient-recovers
+        command: .buildkite/scripts/transient_failure_demo.sh
+        env:
+          FLAKY_FAIL_ATTEMPTS: "2"      # attempts 1 and 2 exit 75, attempt 3 passes
+        timeout_in_minutes: 5
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+
+      - label: ":no_entry: Transient failure that exhausts its retries"
+        key: transient-exhausted
+        command: .buildkite/scripts/transient_failure_demo.sh
+        env:
+          FLAKY_FAIL_ATTEMPTS: "5"      # still failing after limit: 2 -> the job fails
+        timeout_in_minutes: 5
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+        soft_fail:
+          - exit_status: 75
+
+      - label: ":hourglass: Job timeout"
+        key: job-timeout
+        command: sleep 300
+        timeout_in_minutes: 1
+        soft_fail: true                   # a timed-out job is cancelled by the agent
+
+      - label: ":ghost: Agent unavailable (opt-in)"
+        key: agent-unavailable
+        # No agent listens on this queue, so the job waits until the
+        # organisation's scheduled-job expiry. Opt-in to avoid a hanging build.
+        if: build.env("DEMO_AGENT_UNAVAILABLE") == "true"
+        command: "true"
+        agents:
+          queue: "no-agents-listen-on-this-queue"
+        timeout_in_minutes: 5
+
+  - group: ":package: Artifact failures"
+    key: artifact-failures
+    steps:
+      - label: ":rotating_light: Tampered release archive"
+        key: artifact-tampered
+        command: .buildkite/scripts/artifact_failure_demo.sh
+        timeout_in_minutes: 15
+        soft_fail:
+          - exit_status: 65
+
+  - wait: ~
+    continue_on_failure: true
+
+  - label: ":clipboard: Failure-handling summary"
+    key: failure-summary
+    command: .buildkite/scripts/failure_summary.sh
+    timeout_in_minutes: 5

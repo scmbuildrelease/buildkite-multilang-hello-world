@@ -10,3 +10,13 @@ build --show_result=10
 # Optional remote execution (requires a compatible provisioned service):
 # build:remote-exec --remote_executor=grpcs://YOUR_EXECUTOR_ENDPOINT
 # build:remote-exec --remote_cache=grpcs://YOUR_CACHE_ENDPOINT
+
+# --- CI profile (used by .buildkite/scripts via `--config=ci`) ---------------
+build:ci --announce_rc
+build:ci --curses=no
+build:ci --color=yes
+build:ci --show_timestamps
+build:ci --show_progress_rate_limit=10
+test:ci --test_output=errors
+# Optional persistent cache on long-lived agents: an agent hook exports
+# BAZEL_DISK_CACHE and lib.sh passes --disk_cache=$BAZEL_DISK_CACHE.

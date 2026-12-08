@@ -1,0 +1,39 @@
+# Deliberately broken targets used ONLY by the failure-handling demonstration
+# (scripts/failure_demo.py and .buildkite/pipelines/failure-scenarios.yml).
+#
+# Every target is tagged "manual", so wildcard patterns such as `bazel build //...`
+# and `bazel test //...` skip them. The default pipeline stays green; the
+# failures only happen when a target is requested explicitly by label.
+load("@rules_python//python:defs.bzl", "py_test")
+
+# Genuine code defect: compilation error.
+cc_binary(
+    name = "broken_compile",
+    srcs = ["broken_compile.cc"],
+    tags = ["manual"],
+)
+
+# Genuine code defect: missing dependency (label points at a package that does not exist).
+cc_binary(
+    name = "missing_dependency",
+    srcs = ["missing_dependency.cc"],
+    tags = ["manual"],
+    deps = ["//third_party/does_not_exist:lib"],
+)
+
+# Genuine code defect: unit test assertion failure.
+py_test(
+    name = "failing_unit_test",
+    srcs = ["failing_unit_test.py"],
+    tags = ["manual"],
+    deps = ["//python:hello_lib"],
+)
+
+# Genuine code defect: integration test expecting a contract the binary does not meet.
+py_test(
+    name = "failing_integration_test",
+    srcs = ["failing_integration_test.py"],
+    data = ["//cpp:hello"],
+    tags = ["manual"],
+    deps = ["@rules_python//python/runfiles"],
+)

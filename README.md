@@ -1,296 +1,265 @@
-# Bazel Multi-Language Hello World — CI/CD Portfolio
+# Buildkite CI/CD Feature Showcase
 
-A hands-on CI/CD engineering project demonstrating how to build, test, and package a multi-language codebase with **Bazel**, **GitHub Actions**, and **Buildkite**.
+**A working demonstration of Buildkite pipeline engineering on a multi-language Bazel monorepo.**
 
-The repository contains C++, Java, and Python examples in one Bazel workspace. It explores build graphs, automated testing, incremental builds, caching, CI pipelines, release artifacts, container packaging, and remote execution architecture.
+The application is intentionally trivial: one C++, one Java and one Python "hello" program built
+with Bazel. Everything interesting is in how the CI/CD system around it is designed:
+dynamic pipelines, fan-out/fan-in, matrix builds, parallel test sharding, agent queues,
+concurrency groups, scoped retries, release gates, artifacts, meta-data, annotations,
+hooks, plugins and pipeline-to-pipeline triggers.
 
-**Project goals**
-- Build and test multiple languages with a unified build system.
-- Automate validation on code changes with CI pipelines.
-- Produce a reproducible release bundle.
-- Explore CI/CD portability across GitHub Actions and Buildkite.
-- Document the difference between local caching and production remote build infrastructure.
+```bash
+make demo      # full local walkthrough; no Buildkite account, agents, Docker or cloud needed
+```
 
-## Project status
+> **Honesty note.** Each feature below is labelled with how it is demonstrated. Local runs use
+> the real step scripts; Buildkite-only calls (artifacts, meta-data, annotations) fall back to a
+> labelled local emulation, and agent scheduling is a labelled **simulation**. Nothing has yet
+> been executed on a real Buildkite organisation: Buildkite configuration is statically
+> validated, not observed running.
 
-| Capability | Status |
+---
+
+## 1. Purpose
+
+Show, in a repository a reviewer can read in 15 minutes and run in one command, how to
+design, operate, troubleshoot and optimise Buildkite pipelines:
+
+* keep pipeline logic in version-controlled, **tested code** rather than UI configuration;
+* separate **orchestration** (Buildkite: what runs where and when) from **build execution**
+  (Bazel: what is out of date and how to build it);
+* make failure handling explicit: retry infrastructure, fail fast on code defects;
+* promote **one verified artifact** through approval to (simulated) release.
+
+## 2. Architecture
+
+```mermaid
+flowchart LR
+    Dev[git push] --> BK[Buildkite control plane]
+    BK -->|"pipeline upload<br/>.buildkite/pipeline.yml"| Boot[bootstrap job]
+    Boot -->|"generate_pipeline.py<br/>discover BUILD.bazel → YAML"| BK
+    BK -->|queue=linux-build| AB[build agents]
+    BK -->|queue=linux-test| AT[test agents]
+    BK -->|queue=release| AR[release agent]
+    AB & AT & AR -->|bazel build / test| Bazel[(Bazel<br/>action graph + caches)]
+    AB & AT & AR -->|artifacts · meta-data · annotations| BK
+    AR -->|trigger| DS[downstream release pipeline]
+```
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## 3. Pipeline execution flow
+
+```mermaid
+flowchart LR
+    E[validate-environment] --> W((wait)) --> G[generate + upload]
+    G --> B1[build-cpp] & B2[build-java] & B3[build-python]
+    G --> Q["quality: validate · tooling tests ×2 · simulation · retry-demo · cache diagnostics"]
+    B1 & B2 & B3 --> M["test-matrix (7 jobs)"] & I[integration-tests]
+    M & I & Q --> P[package-release] --> V[validate-artifacts]
+    V --> IN[/input: release-info/] --> BL{{block: approve}} --> R[release<br/>concurrency 1] --> T[[trigger downstream]]
+    T --> W2((wait<br/>continue_on_failure)) --> F[final-report]
+```
+
+The structure is generated; the committed snapshot
+[`.buildkite/generated/pipeline.main.yml`](.buildkite/generated/pipeline.main.yml) is what a
+`main` build uploads. On other branches the release section is omitted
+([`pipeline.feature-branch.yml`](.buildkite/generated/pipeline.feature-branch.yml)).
+
+```text
+$ python3 scripts/generate_pipeline.py --explain
+  [group] build: :hammer_and_wrench: Build
+      [command] build-cpp / build-java / build-python                         (queue=linux-build)
+  [group] tests: :test_tube: Tests
+      [command] test-matrix  <- build  (matrix=7 jobs; queue=linux-test)
+      [command] integration-tests  <- build  (queue=linux-test)
+  [group] quality: :mag: Quality and diagnostics                              (no dependencies)
+      [command] validate-pipelines, tooling-tests (parallelism=2), scheduler-simulation,
+                retry-demo, bazel-cache-diagnostics (soft_fail; concurrency=1)
+  [group] package  <- tests, validate-pipelines, tooling-tests
+      [command] package-release, validate-artifacts <- package-release (queue=linux-test)
+  [input] release-info <- validate-artifacts
+  [block] approve-release <- release-info
+  [command] release-simulated <- approve-release  (concurrency=1@buildkite-showcase/release; queue=release)
+  [trigger] trigger-downstream <- release-simulated
+  [wait] continue_on_failure=True
+  [command] final-report
+```
+
+## 4. Feature coverage
+
+✅ local-tested · 🔧 configured for Buildkite (statically validated) · 🧪 local simulation · 🔌 needs an external service
+
+| Feature | Status | Implementation |
+|---|---|---|
+| YAML pipelines, command/wait/group steps, keys, labels, emoji, env, timeouts | 🔧 ✅ | [`.buildkite/pipeline.yml`](.buildkite/pipeline.yml), generator |
+| Explicit dependencies, fan-out / fan-in, branch conditions | 🔧 ✅ | [`scripts/generate_pipeline.py`](scripts/generate_pipeline.py) |
+| Dynamic pipeline generation + `pipeline upload`, dry-run, validation | 🔧 ✅ | generator, [`bootstrap.sh`](.buildkite/scripts/bootstrap.sh), [`validate_pipeline.py`](scripts/validate_pipeline.py) |
+| Matrix builds with adjustments | 🔧 ✅ | `test-matrix` (3 components × unit/smoke + 1 clean) |
+| Parallel steps, parallel test sharding (`parallelism`) | 🔧 ✅ 🧪 | build fan-out, `tooling-tests` |
+| Agent queues, tags, scheduling, agent loss, expiry | 🧪 | [`simulator/`](simulator/) |
+| Concurrency groups, ordered concurrency, priority | 🔧 🧪 | release step; simulation |
+| Scoped automatic/manual retries, scoped `soft_fail`, timeouts | 🔧 ✅ | [`retry_policy.py`](scripts/retry_policy.py), [`failure-scenarios.yml`](.buildkite/pipelines/failure-scenarios.yml) |
+| Input + block steps (release gate) | 🔧 | generated main pipeline |
+| Artifacts: upload, cross-queue download, checksums, manifest | 🔧 ✅ | [`package_release.py`](scripts/package_release.py), [`verify_release.py`](scripts/verify_release.py) |
+| Annotations (styles, contexts) | 🔧 ✅ | [`generate_report.py`](scripts/generate_report.py) |
+| Build meta-data, cross-build meta-data | 🔧 ✅ | [`bk.py`](scripts/bk.py), release + downstream scripts |
+| Plugins (cache, test-collector, artifacts, docker), all pinned | 🔧 🔌 | [`plugins.example.yml`](.buildkite/pipelines/plugins.example.yml), `--with-plugins` |
+| Environment & secrets hygiene, secret linting, redaction | 🔧 ✅ | validator, hooks |
+| Repository hooks + agent hook example | 🔧 🧪 | [`.buildkite/hooks/`](.buildkite/hooks/), [`examples/agent-hooks/`](examples/agent-hooks/) |
+| Downstream trigger (`async: false`, env + meta-data passing) | 🔧 | generator, [`release.yml`](.buildkite/pipelines/release.yml) |
+| Bazel cold / warm / incremental / cache reuse | ✅ measured | [`bazel_cache_demo.py`](scripts/bazel_cache_demo.py) |
+| Bazel remote cache / remote execution | 🔌 | [docs/remote-execution.md](docs/remote-execution.md) |
+
+Full matrix with file references: [docs/buildkite-features.md](docs/buildkite-features.md).
+
+## 5. Dynamic pipeline generation
+
+The Buildkite UI holds one line: `buildkite-agent pipeline upload`. The bootstrap
+pipeline checks the agent, then `generate-pipeline` discovers components from `BUILD.bazel`
+(packages with a non-`manual` `*_binary`), generates the pipeline with Python's standard
+library only, validates it, records meta-data, and uploads it. Adding another package with a
+`cc_binary`, `java_binary` or `py_binary` adds build and matrix jobs with no YAML edits. Release steps are
+generated only for the default branch, and the trigger only when `RELEASE_PIPELINE_SLUG` is
+set. A committed snapshot is checked in CI so pipeline changes show up in code review.
+→ [docs/dynamic-pipelines.md](docs/dynamic-pipelines.md)
+
+## 6. Agent architecture
+
+Three queues: `linux-build`, `linux-test`, `release`. Agents long-poll Buildkite, accept
+jobs whose `agents:` query matches their tags, and run hooks → command → artifact upload.
+Release credentials would exist only on `release` agents.
+→ [docs/agent-architecture.md](docs/agent-architecture.md)
+
+## 7. Parallel execution
+
+| Kind | Here |
 |---|---|
-| Bazel multi-language build | Implemented |
-| Automated tests | Implemented |
-| GitHub Actions CI | Configured |
-| Release bundle target | Implemented |
-| Buildkite pipeline | Requires a non-empty pipeline configuration and Buildkite setup |
-| Remote cache / execution | Examples and architecture documented; requires an external service |
+| Parallel **pipeline steps** (across agents) | 3 build jobs; quality jobs with no dependencies start at t=0 |
+| Parallel **test execution** | `parallelism: 2` + `BUILDKITE_PARALLEL_JOB` sharding of tooling tests |
+| **Bazel** action parallelism (inside a job) | cold build: critical path 4.3 s within 16.8 s elapsed |
+| **Agent-level** concurrency | fleet size per queue (capacity sweep below) |
 
-> **Note:** A committed pipeline configuration is not proof that the pipeline has run successfully. Buildkite status should be reported only after a real build has completed.
+## 8. Scheduling and concurrency (🧪 simulation over the real generated pipeline)
 
-## Technology stack
+| agents per build/test queue | makespan | avg wait | max parallel jobs |
+|---|---|---|---|
+| 1 | 547.5 s | 68.9 s | 2 |
+| 2 | 375.0 s | 29.3 s | 4 |
+| 4 | 315.0 s | 7.4 s | 6 |
+| 8 | 290.0 s | 0.0 s | 9 |
 
-- **Build system:** Bazel / Bazelisk
-- **Languages:** C++, Java, Python
-- **CI/CD:** GitHub Actions, Buildkite
-- **Packaging:** Bazel release bundle, optional Docker workflow
-- **Configuration:** Starlark, YAML, Bazel module configuration
-- **Build engineering topics:** dependency graphs, automated tests, incremental builds, caching, artifact validation
+Three simultaneous builds with the release `concurrency_group` at `concurrency: 1`: releases run
+strictly one after another (peak 1, waits 0 / 5 / 15 s). At `concurrency: 3` the peak was 2.
+Durations are model inputs; the scheduling outcomes are computed.
+→ [docs/agent-architecture.md](docs/agent-architecture.md)
 
-## Repository structure
+## 9. Failure handling
 
-```text
-.
-├── .buildkite/
-│   └── pipeline.yml          # Buildkite pipeline definition
-├── .github/
-│   └── workflows/
-│       └── bazel.yml         # GitHub Actions CI
-├── cpp/                      # C++ example and tests
-├── java/                     # Java example
-├── python/                   # Python example
-├── deploy/                    # Container/deployment scripts
-├── docs/
-│   └── remote-execution.md   # Remote execution architecture
-├── .bazelversion              # Bazel version selected by Bazelisk
-├── .bazelrc                   # Bazel build configuration
-├── MODULE.bazel               # Bazel module dependencies
-└── BUILD.bazel                # Root build and release bundle targets
-```
+Retry what a re-run can fix; fail fast on what it cannot. Automatic retries only for exit
+`-1` (agent lost), `signal_reason: agent_stop`, `75` (our transient code) and `34` (Bazel
+remote error), all bounded. Compile (1) and test (3) failures are never retried.
+`make failures` runs 8 scenarios for real: compile error, missing dependency, unit and
+integration test failures, a transient failure that recovers on retry, a timeout, and a
+tampered artifact. Agent loss is shown in the simulation. All 8 behave as designed.
+→ [docs/failure-handling.md](docs/failure-handling.md)
 
-## Quick start
+## 10. Manual approval and release gates
 
-### Prerequisites
+`input` step (version with regex validation, target environment, notes → meta-data) →
+`block` step (`blocked_state: running`) → release step on the `release` queue with
+`concurrency: 1`, automatic retry only on agent loss, and manual retry disabled. The release
+is **simulated**: it re-verifies the approved bytes and writes a report. Nothing is published.
+→ [docs/release-process.md](docs/release-process.md)
 
-Install the following tools:
+## 11. Artifact management
 
-- Git
-- Bazelisk
-- A supported C++ compiler and build tools
-- JDK 17 for the Java target
-- Python 3
+Build once, promote the same bytes: a deterministic `tar.gz` (byte-identical across runs),
+`manifest.json` with per-file SHA-256, and `SHA256SUMS`. These are uploaded by
+`package-release` and downloaded on a **different queue** by `validate-artifacts`, which checks
+checksums and the manifest, extracts safely, and smoke-runs the programs. The release step
+verifies them again before use.
 
-On macOS, you can install Bazelisk with Homebrew:
+## 12. Annotations and meta-data
 
-```bash
-brew install bazelisk
-bazel --version
-java -version
-python3 --version
-```
+`final-report` runs after a `wait: continue_on_failure` and annotates build status, number,
+commit, branch, per-step outcomes, per-target test results, release artifact and checksum,
+simulation and cache metrics. Its style is `success`, `warning` or `error`. Meta-data carries
+`release-version`, `release-id`, `build-config`, `test-profile` and `pipeline-components`. Large
+data goes in artifacts, configuration in env vars.
 
-Install any missing compiler or JDK dependencies for your operating system.
+## 13. Plugins
 
-### Build, test, and run
+The core pipeline uses none. Pinned, opt-in: `cache#v1.12.0` (Bazel repository cache keyed
+on `MODULE.bazel.lock`), `test-collector#v1.12.0` (JUnit to Test Engine), `artifacts#v1.11.0`,
+and `docker#v5.15.0`. The validator rejects unpinned plugins. → [docs/plugins.md](docs/plugins.md)
 
-Run these commands from the repository root:
+## 14. Agent hooks
 
-```bash
-# Build all targets
-bazel build //...
+Repository hooks: `post-checkout` (sanity), `pre-command` (job-scoped TMPDIR, secret
+redaction), `post-command` (exit-status classification, Bazel log capture) and `pre-exit`
+(cleanup). An agent `environment` hook example covers scoped secrets and a host disk cache.
+`scripts/simulate_job_lifecycle.sh` replays the real hook files in agent order (🧪).
+→ [docs/agent-hooks.md](docs/agent-hooks.md), [docs/environment-and-secrets.md](docs/environment-and-secrets.md)
 
-# Run all tests
-bazel test //... --test_output=errors
+## 15. Downstream pipeline triggers
 
-# Run the language examples
-bazel run //cpp:hello
-bazel run //java:hello
-bazel run //python:hello
+`trigger-downstream` (`async: false`) passes `UPSTREAM_BUILD_ID` and the commit and branch to
+[`.buildkite/pipelines/release.yml`](.buildkite/pipelines/release.yml). That pipeline downloads
+the upstream artifacts and meta-data with `--build`, verifies them, and runs a simulated staging
+deployment (`branches: main`, its own concurrency group). A downstream failure fails the
+upstream trigger step.
 
-# Build the release bundle
-bazel build //:release_bundle
-```
+## 16. Bazel integration
 
-The examples print greetings from C++, Java, and Python. Bazelisk reads `.bazelversion` and downloads the corresponding Bazel version when necessary.
+Measured with `make cache-demo` in an isolated output base and disk cache:
 
-## CI/CD pipelines
+| phase | wall time | processes | disk cache hits |
+|---|---|---|---|
+| cold | 16.82 s | 63 | 0 |
+| warm (no change) | 0.41 s | 1 | 0 |
+| incremental (comment in `hello.cc`; link skipped by early cutoff) | 0.86 s | 2 | 0 |
+| `bazel clean` + rebuild from disk cache | 0.81 s | 63 | 26 |
 
-### GitHub Actions
+These numbers come from one run on an Apple Silicon Mac and vary by machine.
+→ [docs/bazel-performance.md](docs/bazel-performance.md) · Bazel fundamentals: [docs/bazel-learning-path.md](docs/bazel-learning-path.md)
 
-The workflow is defined in `.github/workflows/bazel.yml`.
-
-It is configured to run on:
-- Pushes to branches
-- Pull requests
-- Manual workflow dispatch
-
-The workflow uses Ubuntu and macOS runners to build all targets, run tests, and smoke-test the three language examples. If a job fails, available Bazel test logs are uploaded as workflow artifacts.
-
-To inspect results, open the repository's **Actions** tab on GitHub.
-
-### Buildkite
-
-The Buildkite pipeline definition belongs in `.buildkite/pipeline.yml` in this repository. The file is version-controlled in GitHub, but **Buildkite executes it** after a Buildkite pipeline has been connected and configured to upload that file.
-
-The intended pipeline validates the same project through the following steps:
-
-1. Prepare the build environment and install required dependencies.
-2. Install or invoke Bazelisk.
-3. Build all Bazel targets.
-4. Run automated tests.
-5. Smoke-test the C++, Java, and Python examples.
-6. Build and inspect `bazel-bin/release_bundle.tar.gz`.
-7. Upload test logs and the release bundle as Buildkite artifacts, where available.
-
-To enable Buildkite CI:
-
-1. Ensure `.buildkite/pipeline.yml` contains the actual pipeline configuration and is committed to the `main` branch.
-2. Connect `scmbuildrelease/buildkite-multilang-hello-world` to Buildkite.
-3. Configure the pipeline to upload steps from `.buildkite/pipeline.yml`.
-4. Confirm that the configured agent queue and execution environment match the pipeline.
-5. Trigger a build and review the logs and artifacts.
-
-GitHub Actions and Buildkite are independent CI systems. A successful GitHub Actions run does not establish that Buildkite is configured or passing.
-
-## Learning path: Levels 1–10
-
-### Level 1 — Hello World
-
-Learn the basic Bazel workspace and target structure.
-
-Key concepts: `MODULE.bazel`, `BUILD.bazel`, labels, rules, and `bazel run`.
-
-### Level 2 — Dependency graph
-
-Explore targets and dependencies:
+## 17. Local demo
 
 ```bash
-bazel query //...
-bazel query 'deps(//cpp:hello)'
-bazel cquery //...
-bazel aquery //cpp:hello
+brew install bazelisk          # plus Xcode command line tools / a C++ compiler, python3, git
+make demo                      # ~30-40 s warm; any failing stage exits non-zero
+make help                      # build, test, pipeline, validate, matrix, simulate, failures, cache-demo, release, report, clean
 ```
 
-These commands expose different views of the build graph, configured targets, and actions.
+The demo runs the same `.buildkite/scripts/*.sh` the agents run, in pipeline order.
+→ [docs/local-demo.md](docs/local-demo.md)
 
-### Level 3 — Automated testing
+Test suites: `bazel test //...` (4 targets: C++, Java and Python unit tests plus a
+cross-language integration test) and `make test-tooling` (97 Python tests for the generator,
+validator, simulator, retry policy, packaging and verification, local mode, report and hooks).
 
-```bash
-bazel test //...
-bazel test //cpp:hello_test --test_output=all
-```
+## 18. Real Buildkite setup
 
-Use test results and failure output to investigate regressions.
+Create a pipeline whose only step is `buildkite-agent pipeline upload`, and run agents tagged
+`queue=linux-build`, `queue=linux-test` and `queue=release` with Bazelisk and Python 3. For the
+trigger, optionally add a second pipeline `buildkite-showcase-release` and set
+`RELEASE_PIPELINE_SLUG`. → [docs/buildkite-setup.md](docs/buildkite-setup.md),
+[docs/troubleshooting.md](docs/troubleshooting.md)
 
-### Level 4 — Parallel builds
+The original GitHub Actions workflow ([docs/github-actions.md](docs/github-actions.md)) is
+unchanged and runs independently.
 
-Bazel schedules independent build actions concurrently.
+## 19. Limitations
 
-```bash
-bazel clean
-bazel build //... --jobs=1 --profile=/tmp/serial.profile
-
-bazel clean
-bazel build //... --jobs=auto --profile=/tmp/parallel.profile
-
-bazel analyze-profile /tmp/parallel.profile
-```
-
-Build times depend on hardware, dependencies, and cache state. A small project may not show a meaningful parallel-build speedup.
-
-### Level 5 — Incremental builds and local caching
-
-```bash
-bazel build //...
-bazel build //...
-```
-
-Repeat the build, then modify a source file and build again. Observe which actions Bazel can reuse and which need to run again.
-
-Local caching is available without a separate remote caching service.
-
-### Level 6 — Remote caching
-
-The repository includes example remote-cache settings in `.bazelrc`. They remain disabled until a compatible service is configured.
-
-A typical configuration may look like this:
-
-```text
-# Example only — replace with a real endpoint.
-# build:remote --remote_cache=grpcs://YOUR_CACHE_ENDPOINT
-# build:remote --remote_upload_local_results
-```
-
-A production setup also requires appropriate authentication, access controls, and service configuration. Do not commit credentials or tokens.
-
-### Level 7 — CI automation
-
-Use `.github/workflows/bazel.yml` to validate changes automatically with GitHub Actions. Use `.buildkite/pipeline.yml` for the separately configured Buildkite pipeline.
-
-Compare the two systems' pipeline configuration, logs, job environments, failure handling, and artifact collection.
-
-### Level 8 — Release artifact
-
-```bash
-bazel build //:release_bundle
-```
-
-The target is intended to produce:
-
-```text
-bazel-bin/release_bundle.tar.gz
-```
-
-Inspect the archive:
-
-```bash
-test -s bazel-bin/release_bundle.tar.gz
-tar -tzf bazel-bin/release_bundle.tar.gz
-```
-
-The bundle includes outputs for the example applications, including the Java deploy JAR. Verify its contents after building rather than assuming the artifact exists.
-
-### Level 9 — Docker and container packaging
-
-Docker Desktop is optional for local container workflows.
-
-```bash
-bazel build //cpp:hello
-./deploy/deploy.sh
-docker run --rm bazel-hello:local
-```
-
-Container publishing is a separate operation from building the release bundle. If using GitHub Container Registry, verify the publishing workflow, repository permissions, and image tags before relying on a published image.
-
-### Level 10 — Remote execution architecture
-
-Read [`docs/remote-execution.md`](docs/remote-execution.md).
-
-Production remote execution requires a compatible Remote Execution API service, workers, toolchains, platform properties, storage, monitoring, and access controls. This repository documents the concepts; it does not claim that a remote execution cluster is provisioned.
-
-## Troubleshooting and diagnostics
-
-```bash
-# Inspect Bazel environment and output directories
-bazel info
-
-# Run tests with failure details
-bazel test //... --test_output=errors
-
-# Explain build decisions
-bazel build //... --explain=/tmp/bazel-explain.log
-
-# Capture execution details
-bazel build //... --execution_log_json_file=/tmp/bazel-execution.json
-```
-
-Common issues:
-
-- **First build is slow:** Bazel may need to download dependencies.
-- **Java build fails:** Check that JDK 17 is installed and available to the build.
-- **C++ build fails:** Check that the compiler and required build tools are installed.
-- **Buildkite does not start:** Confirm the pipeline is connected to the correct repository, the YAML file is committed, and the pipeline is configured to upload it.
-- **Buildkite cannot run a job:** Check the configured queue and whether an eligible agent or hosted execution environment is available.
-- **Release archive is missing:** Run `bazel build //:release_bundle` and inspect the build output.
-- **Remote caching or execution fails:** Confirm the endpoint, credentials, and remote service configuration. These features are not enabled automatically by this demo.
-
-## Engineering takeaways
-
-This project demonstrates several practical build and release engineering principles:
-
-- One build system can manage targets across multiple languages.
-- Build and test commands should be repeatable locally and in CI.
-- CI configuration should be version-controlled alongside the source code.
-- A green build should be supported by actual test results and artifact validation.
-- Local caching, remote caching, and remote execution are different capabilities and should be documented accurately.
-- Release artifacts should be verified before being handed to downstream consumers.
+* **Not yet run on Buildkite.** Pipelines are statically validated. `buildkite-agent pipeline upload --dry-run` runs only if the agent binary is installed; otherwise it is reported as skipped.
+* **Simulations are models.** Scheduling uses assumed job durations and instant approvals; it does not model network, checkout time, agent spin-up, or Buildkite's internal dispatch details.
+* **Local mode emulates Buildkite storage.** Artifacts, meta-data and annotations in `out/local-buildkite/` are local files, not uploads.
+* **Release and deployment are simulated**; no registry, server or cloud API is contacted.
+* **Plugins, notifications, Test Engine and remote caching** need external services and were validated only statically.
+* **Jobs on fresh agents rebuild with Bazel** unless you add a persistent disk cache, the cache plugin, or a remote cache.
+* **PyYAML** (pinned, in `.venv`) is needed for validation; the generator itself is stdlib-only.
 
 ## License
 
-See the repository's `LICENSE` file.
+See [LICENSE](LICENSE).

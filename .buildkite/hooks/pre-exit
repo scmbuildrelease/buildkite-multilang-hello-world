@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# REPOSITORY HOOK: pre-exit — the last hook of every job, even after failures or
+# cancellation. Use it for cleanup so persistent agents do not accumulate state.
+set -euo pipefail
+echo "--- :broom: pre-exit (repository hook)"
+if [[ -n "${SHOWCASE_JOB_TMP:-}" && -d "${SHOWCASE_JOB_TMP}" && "${SHOWCASE_JOB_TMP}" == */showcase-job.* ]]; then
+  rm -rf "${SHOWCASE_JOB_TMP}"
+  echo "removed job scratch dir"
+fi

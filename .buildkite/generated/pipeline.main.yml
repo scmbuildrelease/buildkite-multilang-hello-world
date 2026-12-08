@@ -1,0 +1,339 @@
+# GENERATED FILE - do not edit by hand.
+# Source: scripts/generate_pipeline.py  (regenerate with `make pipeline`)
+# On Buildkite this document is produced at runtime by the bootstrap step and
+# uploaded with `buildkite-agent pipeline upload`.
+env:
+  SHOWCASE_COMPONENTS: cpp,java,python
+  SHOWCASE_RELEASE_ENABLED: "true"
+steps:
+  - group: ":hammer_and_wrench: Build"
+    key: build
+    steps:
+      - label: ":gear: Build C++"
+        key: build-cpp
+        command: .buildkite/scripts/bazel_build.sh cpp
+        agents:
+          queue: linux-build
+        env:
+          COMPONENT: cpp
+          COMPONENT_LANGUAGE: cpp
+        timeout_in_minutes: 20
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - out/bazel/build-cpp.profile.gz
+      - label: ":java: Build Java"
+        key: build-java
+        command: .buildkite/scripts/bazel_build.sh java
+        agents:
+          queue: linux-build
+        env:
+          COMPONENT: java
+          COMPONENT_LANGUAGE: java
+        timeout_in_minutes: 20
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - out/bazel/build-java.profile.gz
+      - label: ":python: Build Python"
+        key: build-python
+        command: .buildkite/scripts/bazel_build.sh python
+        agents:
+          queue: linux-build
+        env:
+          COMPONENT: python
+          COMPONENT_LANGUAGE: python
+        timeout_in_minutes: 20
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - out/bazel/build-python.profile.gz
+  - group: ":test_tube: Tests"
+    key: tests
+    steps:
+      - label: ":test_tube: {{matrix.component}} {{matrix.mode}} ({{matrix.profile}})"
+        key: test-matrix
+        command: ".buildkite/scripts/run_tests.sh {{matrix.component}} {{matrix.mode}} {{matrix.profile}}"
+        depends_on: build
+        agents:
+          queue: linux-test
+        timeout_in_minutes: 15
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "out/test-results/**/*"
+        matrix:
+          setup:
+            component:
+              - cpp
+              - java
+              - python
+            mode:
+              - unit
+              - smoke
+            profile:
+              - default
+          adjustments:
+            - with:
+                component: cpp
+                mode: unit
+                profile: clean
+      - label: ":link: Cross-language integration tests"
+        key: integration-tests
+        command: .buildkite/scripts/integration_tests.sh
+        depends_on: build
+        agents:
+          queue: linux-test
+        timeout_in_minutes: 15
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "out/test-results/integration/**/*"
+  - group: ":mag: Quality and diagnostics"
+    key: quality
+    steps:
+      - label: ":pipeline: Validate pipeline definitions"
+        key: validate-pipelines
+        command: .buildkite/scripts/validate_pipelines.sh
+        agents:
+          queue: linux-build
+        timeout_in_minutes: 5
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "out/pipeline/*"
+      - label: ":python: Tooling unit tests (shard %n of %t)"
+        key: tooling-tests
+        command: .buildkite/scripts/tooling_tests.sh
+        parallelism: 2
+        agents:
+          queue: linux-test
+        timeout_in_minutes: 10
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "out/test-results/tooling/*"
+      - label: ":stopwatch: Agent scheduling simulation"
+        key: scheduler-simulation
+        command: .buildkite/scripts/simulate.sh
+        agents:
+          queue: linux-build
+        timeout_in_minutes: 5
+        artifact_paths:
+          - "out/simulation/*"
+      - label: ":repeat: Transient failure + automatic retry"
+        key: retry-demo
+        command: .buildkite/scripts/transient_failure_demo.sh
+        agents:
+          queue: linux-build
+        timeout_in_minutes: 5
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+      - label: ":bazel: Bazel cache diagnostics (cold / warm / incremental)"
+        key: bazel-cache-diagnostics
+        command: .buildkite/scripts/cache_diagnostics.sh
+        agents:
+          queue: linux-build
+        timeout_in_minutes: 30
+        soft_fail: true
+        cancel_on_build_failing: true
+        concurrency_group: buildkite-showcase/bazel-cache-diagnostics
+        concurrency: 1
+        artifact_paths:
+          - "out/cache-demo/*"
+  - group: ":package: Package"
+    key: package
+    depends_on:
+      - tests
+      - validate-pipelines
+      - tooling-tests
+    steps:
+      - label: ":package: Build release bundle + checksums + manifest"
+        key: package-release
+        command: .buildkite/scripts/package_release.sh
+        agents:
+          queue: linux-build
+        timeout_in_minutes: 15
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "dist/*"
+      - label: ":white_check_mark: Download and verify artifacts"
+        key: validate-artifacts
+        depends_on: package-release
+        command: .buildkite/scripts/validate_artifacts.sh
+        agents:
+          queue: linux-test
+        timeout_in_minutes: 10
+        retry:
+          automatic:
+            - exit_status: -1
+              limit: 2
+            - signal_reason: agent_stop
+              limit: 2
+            - exit_status: 75
+              limit: 2
+            - exit_status: 34
+              limit: 1
+          manual:
+            permit_on_passed: false
+        artifact_paths:
+          - "out/release-verification/*"
+  - input: ":memo: Release details"
+    key: release-info
+    depends_on: validate-artifacts
+    if: "build.branch == pipeline.default_branch || build.env(\"FORCE_RELEASE\") == \"true\""
+    prompt: Provide the version and notes for this simulated release.
+    fields:
+      - text: Release version
+        key: release-version
+        default: "1.0.0"
+        required: true
+        format: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$"
+        hint: Semantic version, e.g. 1.2.3 or 1.2.3-rc.1
+      - select: Target environment (simulated)
+        key: release-channel
+        default: staging
+        options:
+          - label: Staging (simulated)
+            value: staging
+          - label: Production (simulated)
+            value: production
+      - text: Release notes
+        key: release-notes
+        required: false
+  - block: ":rotating_light: Approve simulated release"
+    key: approve-release
+    depends_on: release-info
+    if: "build.branch == pipeline.default_branch || build.env(\"FORCE_RELEASE\") == \"true\""
+    prompt: Artifacts are verified. Approve to run the simulated release.
+    blocked_state: running
+  - label: ":rocket: Simulated release"
+    key: release-simulated
+    depends_on: approve-release
+    if: "build.branch == pipeline.default_branch || build.env(\"FORCE_RELEASE\") == \"true\""
+    command: .buildkite/scripts/release.sh
+    agents:
+      queue: release
+    concurrency_group: buildkite-showcase/release
+    concurrency: 1
+    concurrency_method: ordered
+    priority: 1
+    timeout_in_minutes: 10
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 1
+      manual:
+        allowed: false
+        reason: Releases are re-run from a new build so they pass the approval gate again
+    artifact_paths:
+      - dist/release-report.md
+  - trigger: buildkite-showcase-release
+    label: ":arrow_heading_down: Downstream release pipeline"
+    key: trigger-downstream
+    depends_on: release-simulated
+    if: "build.branch == pipeline.default_branch || build.env(\"FORCE_RELEASE\") == \"true\""
+    async: false
+    build:
+      message: "Downstream release for ${BUILDKITE_PIPELINE_SLUG} #${BUILDKITE_BUILD_NUMBER}"
+      commit: "${BUILDKITE_COMMIT}"
+      branch: "${BUILDKITE_BRANCH}"
+      env:
+        UPSTREAM_BUILD_ID: "${BUILDKITE_BUILD_ID}"
+        UPSTREAM_BUILD_NUMBER: "${BUILDKITE_BUILD_NUMBER}"
+        UPSTREAM_PIPELINE_SLUG: "${BUILDKITE_PIPELINE_SLUG}"
+      meta_data:
+        upstream-build-url: "${BUILDKITE_BUILD_URL}"
+  - wait: ~
+    continue_on_failure: true
+  - label: ":clipboard: Final report and annotation"
+    key: final-report
+    command: .buildkite/scripts/final_report.sh
+    agents:
+      queue: linux-build
+    timeout_in_minutes: 5
+    artifact_paths:
+      - "out/report/*"

@@ -1,0 +1,53 @@
+# Downstream RELEASE pipeline (Buildkite pipeline slug: buildkite-showcase-release).
+#
+# Triggered by the main pipeline's `trigger-downstream` step, which passes
+# UPSTREAM_BUILD_ID / UPSTREAM_BUILD_NUMBER / UPSTREAM_PIPELINE_SLUG in env.
+# Create a second Buildkite pipeline for this repository whose steps run:
+#     buildkite-agent pipeline upload .buildkite/pipelines/release.yml
+# Everything here is SIMULATED deployment: nothing external is modified.
+
+env:
+  DEPLOY_ENVIRONMENT: "staging"
+
+agents:
+  queue: "${BK_QUEUE_RELEASE:-release}"
+
+steps:
+  - label: ":inbox_tray: Fetch and verify upstream release"
+    key: receive-release
+    command: .buildkite/scripts/downstream_receive.sh
+    timeout_in_minutes: 10
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+        - exit_status: 75
+          limit: 2
+    artifact_paths:
+      - "out/downstream/*"
+
+  - label: ":rocket: Simulated staging deployment"
+    key: deploy-staging
+    depends_on: receive-release
+    command: .buildkite/scripts/downstream_deploy.sh
+    # Branch filter: deployments only for builds of main.
+    branches: "main"
+    # One deployment per environment at a time, across all builds.
+    concurrency_group: "buildkite-showcase/deploy-staging"
+    concurrency: 1
+    timeout_in_minutes: 10
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 1
+      manual:
+        allowed: false
+        reason: "Re-run deployments from the upstream release build"
+
+  - wait: ~
+    continue_on_failure: true
+
+  - label: ":clipboard: Downstream summary"
+    key: downstream-summary
+    command: .buildkite/scripts/downstream_summary.sh
+    timeout_in_minutes: 5

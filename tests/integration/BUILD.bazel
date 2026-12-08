@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+# Cross-language integration test: runs the three real binaries built by Bazel
+# and inspects the release bundle. Tagged "integration" so CI can select it
+# separately with --test_tag_filters=integration.
+py_test(
+    name = "integration_test",
+    size = "small",
+    srcs = ["integration_test.py"],
+    data = [
+        "//:release_bundle",
+        "//cpp:hello",
+        "//java:hello",
+        "//python:hello",
+    ],
+    tags = ["integration"],
+    deps = ["@rules_python//python/runfiles"],
+)

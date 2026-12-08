@@ -1,69 +1,47 @@
+# .buildkite/pipeline.yml — BOOTSTRAP pipeline.
+#
+# Configure the Buildkite pipeline's steps (in the Buildkite UI) as the default:
+#     buildkite-agent pipeline upload
+# which uploads this file. This file validates the agent environment, then runs
+# the dynamic generator, which uploads the real pipeline
+# (see .buildkite/generated/pipeline.main.yml for a committed snapshot).
+#
+# ${VAR:-default} below is interpolated by `buildkite-agent pipeline upload`,
+# using pipeline-level environment variables set in the Buildkite UI.
 
-# .buildkite/pipeline.yml
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  TEST_PROFILE: "default"
 
-# This queue must exist in your Buildkite cluster.
 agents:
-  queue: "hosted-linux"
-
-# Java 17 is required for the Java build in this repository.
-image: "maven:3.9-eclipse-temurin-17"
+  queue: "${BK_QUEUE_BUILD:-linux-build}"
 
 steps:
-  - label: ":bazel: Build, test, and package"
-    key: "bazel-ci"
-    timeout_in_minutes: 30
-
-    command: |
-      set -euo pipefail
-
-      echo "=== Environment ==="
-      uname -a
-      java -version
-
-      echo "=== Install build dependencies ==="
-      apt-get update
-      DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        curl \
-        git \
-        python3 \
-        zip \
-        unzip
-
-      echo "=== Install Bazelisk ==="
-      curl -fsSL \
-        https://github.com/bazelbuild/bazelisk/releases/download/v1.26.0/bazelisk-linux-amd64 \
-        -o /usr/local/bin/bazel
-      chmod +x /usr/local/bin/bazel
-      bazel --version
-
-      echo "=== Build all targets ==="
-      bazel build //...
-
-      echo "=== Run all tests ==="
-      bazel test //... --test_output=errors
-
-      echo "=== Smoke-test C++ ==="
-      bazel run //cpp:hello
-
-      echo "=== Smoke-test Java ==="
-      bazel run //java:hello
-
-      echo "=== Smoke-test Python ==="
-      bazel run //python:hello
-
-      echo "=== Create release bundle ==="
-      bazel build //:release_bundle
-
-      echo "=== Verify release artifact ==="
-      test -s bazel-bin/release_bundle.tar.gz
-      tar -tzf bazel-bin/release_bundle.tar.gz
-
-      echo "=== Buildkite CI completed successfully ==="
-
+  - label: ":seedling: Validate agent environment"
+    key: validate-environment
+    command: python3 scripts/check_environment.py
+    timeout_in_minutes: 5
+    retry:
+      automatic:
+        - exit_status: -1       # agent lost
+          limit: 2
+        - signal_reason: agent_stop
+          limit: 2
     artifact_paths:
-      - "bazel-testlogs/**/test.log"
-      - "bazel-bin/release_bundle.tar.gz"
+      - "out/env/environment.json"
 
+  # Plain wait: nothing below starts until every step above has passed.
+  - wait: ~
+
+  - label: ":pipeline: Generate and upload dynamic pipeline"
+    key: generate-pipeline
+    command: .buildkite/scripts/bootstrap.sh
+    timeout_in_minutes: 10
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+        - exit_status: 75       # transient (e.g. PyPI unreachable while preparing .venv)
+          limit: 2
+    artifact_paths:
+      - "out/pipeline/*"

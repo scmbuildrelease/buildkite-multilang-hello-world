@@ -1,0 +1,2 @@
+# Development/CI-only Python dependencies (the pipeline generator itself is stdlib-only).
+PyYAML==6.0.2

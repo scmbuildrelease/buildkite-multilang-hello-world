@@ -7,6 +7,7 @@ java_binary(
 )
 java_test(
     name = "hello_test",
+    size = "small",
     srcs = ["HelloTest.java"],
     test_class = "com.example.hello.HelloTest",
     deps = [":hello_lib", "@maven//:junit_junit"],
